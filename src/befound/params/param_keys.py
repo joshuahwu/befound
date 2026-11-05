@@ -4,8 +4,7 @@ PARAM_KEYS = dict(
         "data_path",
         "datasets",
         "direction_process",
-        "normalize",
-        "remove_speed_outliers",
+        "use_filtered_inds",
     ],
     model=[
         "activation",

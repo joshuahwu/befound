@@ -467,6 +467,17 @@ def get_model(
     conditional_dim += sum([len(v) for v in discrete_classes.values()])
     for feature in disentangle_config.keys():
         method = disentangle_config[feature]["method"]
+
+        # Condition the decoder on this feature without scrubbing it: still
+        # counted in scrub_features/conditional_dim above (so it's still
+        # concatenated onto z in decode()), but no scrubber module gets
+        # built, so get_batch_loss's per-method checks never match "none"
+        # and no scrubbing loss gets computed for it.
+        if method == "none":
+            if "none" not in scrubber_dict.keys():
+                scrubber_dict["none"] = {}
+            scrubber_dict["none"][feature] = torch.nn.Identity()
+
         # Moving Average Least Squares Filter with n-order polynomical features
         if method == "moving_avg_lsq":  # len(methods["moving_avg_lsq"]) > 0:
             from scrubvae.model.disentangle import MovingAvgLeastSquares
@@ -514,6 +525,9 @@ def get_model(
     # dataset_names = list(n_keypts.keys())
     if model_config["type"] == "ci_cnn":
         in_channels = 2 if model_config["is_2d"] else 3
+    elif model_config["type"] == "cnn":
+        # Poses arrive zero-padded to the max keypoint count (RodentDiskDataset)
+        in_channels = max(model_n_keypts.values()) * (2 if model_config["is_2d"] else 3)
 
     ### Initialize/load model
     if model_config["type"] == "cnn":

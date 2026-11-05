@@ -259,9 +259,11 @@ class Conv1DEncoder(nn.Module):
             padding=1,
         )
 
-    def forward(self, x: torch.Tensor, pe_indices=None) -> torch.Tensor:
-        # bs, n_points, D_in, T = x.shape
-        # x = x.reshape(bs, n_points * D_in, T)
+    def forward(self, x: torch.Tensor, pe_indices=None, dataset_id=None) -> torch.Tensor:
+        if x.dim() == 4:
+            # [B, n_keypts, D_in, T], keypoints already zero-padded to the
+            # dataset's max_n_keypts -> [B, n_keypts * D_in, T]
+            x = x.flatten(1, 2)
         x = self.backbone(x)
         x = self.out(x)
         return x
