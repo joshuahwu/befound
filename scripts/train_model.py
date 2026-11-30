@@ -1,7 +1,6 @@
 import scrubvae
 from pathlib import Path
 from scrubvae.params import read
-import wandb
 import argparse
 import model
 from neuroposelib import vis

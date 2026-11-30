@@ -4,7 +4,6 @@ from befound.data import quaternion as qtn
 from befound.data import fwd_kin_cont6d_torch
 from befound.data.constants import BODY_SCALE_LOSS_FACTOR
 import numpy as np
-import wandb
 
 LN2PI = np.log(2 * np.pi)
 

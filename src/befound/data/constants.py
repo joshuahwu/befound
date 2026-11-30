@@ -228,6 +228,8 @@ DATA_FPS = {
 
 SEQUENCE_SCALE = 3
 
+
+# 95th percentile body length: Snout -> (Tail Base or Spine Lower)
 BODY_SCALE = {
     "sdannce":232.724308,
     # "sdannce_CNTNAP":453.930418,

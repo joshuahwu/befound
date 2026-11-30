@@ -10,7 +10,7 @@ from befound.train.metrics import (
 import torch.optim as optim
 import tqdm
 import time
-import wandb
+from befound.train.tracking import log_metrics
 # from line_profiler import profile
 from pathlib import Path
 from befound.data.train_utils import prepare_batch
@@ -489,7 +489,12 @@ def test_epoch(
 
 
 # @profile
-def train(config, model, loader_dict, run=None):
+def train(config, model, loader_dict, last_logged_epoch=0):
+    """Train ``model``, logging metrics to the active MLflow run (if any).
+
+    last_logged_epoch: when resuming a run from a checkpoint, epochs up to and
+    including this one were already logged before the crash and are skipped.
+    """
     torch.set_float32_matmul_precision("medium")
     torch.autograd.set_detect_anomaly(True)
     # torch.backends.cudnn.benchmark = True
@@ -622,6 +627,6 @@ def train(config, model, loader_dict, run=None):
 
                 metrics.update({f"{key}_{k}_test": v for k, v in test_metrics.items()})
 
-        wandb.log(metrics, epoch)
+        log_metrics(metrics, epoch, last_logged_epoch)
 
     return model
