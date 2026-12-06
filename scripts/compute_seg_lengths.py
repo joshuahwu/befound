@@ -16,6 +16,10 @@ mean -- so memory use stays bounded by BATCH_SIZE regardless of dataset size.
 mouse_ephys is skipped -- its train/val/test split doesn't exist yet.
 """
 
+import argparse
+import json
+import os
+
 import numpy as np
 import torch
 from neuroposelib.io import read
@@ -51,9 +55,14 @@ def _accumulate_segment_lengths(pose_h5, indices, kinematic_tree, offset, n_kpts
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-path", default=DATA_PATH)
+    ap.add_argument("--datasets", nargs="+", default=DATASETS)
+    args = ap.parse_args()
+    data_path = os.path.join(args.data_path, "")  # RodentDiskDataset expects a trailing "/"
     print(f"device={DEVICE}")
-    for name in DATASETS:
-        base = f"{DATA_PATH}{name}/"
+    for name in args.datasets:
+        base = os.path.join(data_path, name, "")
         skeleton_config = read.config(base + "skeleton.yaml")
         kinematic_tree = skeleton_config["KINEMATIC_TREE"]
         offset = torch.tensor(skeleton_config["OFFSET"], dtype=torch.float32, device=DEVICE)
@@ -62,17 +71,26 @@ def main():
         # stride=1 / no speed-outlier filtering: walk every window in the
         # dataset's train split, matching the "use np.unique() on train_inds"
         # intent as closely as the data will allow.
+        # Datasets whose split files list every frame (calms21, mabe22)
+        # must be opened with edge_pad=True (split_info.json, written by
+        # scripts/prepare_*.py); only the loaded indices are used here.
+        split_info_path = os.path.join(base, "split_info.json")
+        edge_pad = False
+        if os.path.exists(split_info_path):
+            with open(split_info_path) as f:
+                edge_pad = bool(json.load(f).get("edge_pad_required", False))
+
         dataset = RodentDiskDataset(
-            data_path=DATA_PATH,
+            data_path=data_path,
             dataset_names=[name],
             train_val_test="train",
+            edge_pad=edge_pad,
             stride=1,
             use_pe_indices=True,
             model_window=51,
             min_interp_fps=25,
             balanced_sampling=False,
             use_default_seg_len=False,
-            use_speed_filtered_inds=False,
             scale_body=False,
         )
 

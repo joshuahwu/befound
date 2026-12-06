@@ -207,6 +207,62 @@ OFFSETS_3D = {
     ),
 }
 
+# Evaluation datasets added by scripts/prepare_{kisn,masmanidis,calms21,mabe22}.py,
+# computed the same way (scripts/compute_seg_lengths.py over each dataset's
+# train split; mirrored L/R pairs averaged). 2D datasets in image pixels.
+OFFSETS_3D["kisn"] = np.array(
+    [
+        0.0,
+        50.68486785888672,
+        126.11023712158203,
+        111.51261901855469,
+        96.42540740966797,
+        86.09223937988281,
+        82.6876220703125,
+    ],
+    dtype=np.float32,
+)
+OFFSETS_3D["masmanidis"] = np.array(
+    [
+        0.0,
+        28.157241821289062,
+        17.614160537719727,
+        17.614160537719727,
+        23.03958797454834,
+        23.03958797454834,
+        28.157243728637695,
+    ],
+    dtype=np.float32,
+)
+OFFSETS_3D["calms21"] = np.array(
+    [
+        0.0,
+        46.85823059082031,
+        59.2068977355957,
+        32.682350158691406,
+        57.04313659667969,
+        44.634469985961914,
+        44.634469985961914,
+        73.22122955322266,
+    ],
+    dtype=np.float32,
+)
+OFFSETS_3D["mabe22"] = np.array(
+    [
+        0.0,
+        23.38330078125,
+        24.340389251708984,
+        13.600702285766602,
+        24.32795524597168,
+        11.003793716430664,
+        11.003793716430664,
+        14.547616958618164,
+        14.547616958618164,
+        22.936506271362305,
+    ],
+    dtype=np.float32,
+)
+
 # OFFSETS_3D["virtual_rodent"] = np.zeros(
 #     23, dtype=np.float32
 # )  # Placeholder; set after examining data
@@ -223,6 +279,17 @@ DATA_FPS = {
     "sdannce": 50,
     "mabe22": 30,
     "calms21": 30,
+    "masmanidis": 50,
+    "kisn": 50,
+}
+
+# Tracked in 2D only (image pixels, z = 0): prepare_batch encoder input only
+DATASETS_2D = ["calms21", "mabe22", "masmanidis"]
+
+# One pose_a{i}.h5 per animal, one shared "_social" split (no pose_single.h5)
+SOCIAL_N_AGENTS = {
+    "calms21": 2,
+    "mabe22": 3,
 }
 
 
@@ -254,6 +321,16 @@ BODY_SCALE = {
 BODY_SCALE_LOSS_FACTOR = SEQUENCE_SCALE * np.mean(
     [v for v in BODY_SCALE.values() if not isinstance(v, (list, tuple))]
 )
+
+# Evaluation-only datasets, added after BODY_SCALE_LOSS_FACTOR so it is
+# unchanged. 2D: same 95th percentile nose -> tail base recipe, in pixels
+# (scripts/get_dataset_dims.py). kisn has no snout marker: per session
+# BODY_SCALE["virtual_rodent"] / median virtual_rodent |SpineF - TailBase|
+# x median |Neck - TailRoot|, mean over the 29 sessions.
+BODY_SCALE["calms21"] = 232.565647
+BODY_SCALE["mabe22"] = 92.802396
+BODY_SCALE["masmanidis"] = 75.922552
+BODY_SCALE["kisn"] = 231.96
 
 # The downstream dataloader always feeds the model model_window frames (the
 # model's own "window" config, e.g. model.window in model_config.yaml), but

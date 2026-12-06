@@ -5,8 +5,9 @@ from befound.data import (
     get_angle2D_torch,
     get_segment_len_torch,
 )
-from befound.data.constants import DATA_FPS, DEFAULT_AUGMENTATIONS
+from befound.data.constants import DATA_FPS, DEFAULT_AUGMENTATIONS, DATASETS_2D
 from typing import Dict, List, Union, Optional
+import math
 import torch
 import befound.data.quaternion as qtn
 
@@ -205,6 +206,8 @@ def prepare_batch(
     device: str = "cuda",
     get_2d: bool = False,
     scrub_features: Optional[List[str]] = None,
+    eval_fps: Optional[Dict[str, float]] = None,
+    encode_only: bool = False,
 ):
     """
     Parameters
@@ -222,6 +225,24 @@ def prepare_batch(
         is created for any of "rotation"/"2d_project"/"fps" that's either
         here or actively augmented this batch; with neither, there's no
         reason to materialize it.
+    eval_fps : Dict[str, float], optional
+        dataset_name -> fixed fps to resample that dataset's windows to when
+        the fps augmentation is off (e.g. {"masmanidis": 30} for 51 frames
+        spanning 1.7 s instead of 1.02 s at its stored 50 Hz). Every sample
+        gets exactly this fps -- no randomness -- and data["fps"] is rescaled
+        with DEFAULT_AUGMENTATIONS["fps"]'s bounds, as for native fps. The
+        dataset's loaded window must cover model_window frames at this fps
+        (RodentDiskDataset min_interp_fps <= eval_fps), else a ValueError is
+        raised. Ignored when the fps augmentation is on.
+    encode_only : bool
+        Required (True) whenever the batch holds a 2D dataset (DATASETS_2D),
+        otherwise a ValueError is raised: their planar poses get only the
+        encoder input -- data["x3d"] (or "x2d"), "root" and, if present,
+        "2d_project" = 1 -- built by get_midfwd_pose instead of the IK / FK
+        round trip (degenerate for planar poses, NaN for coincident
+        keypoints; see scripts/README_datasets.md). Their data["x6d"] and
+        data["target_pose"] stay zero, so they must not enter reconstruction
+        losses.
     """
     scrub_features = scrub_features or []
     dataset_names = dataset.dataset_names
@@ -319,6 +340,21 @@ def prepare_batch(
                 + min_fps
             )
             interp_mode = augment_dict["fps"].get("mode", "linear")
+        elif eval_fps is not None and dataset_name in eval_fps:
+            # Fixed, non-native fps for evaluation (linear interpolation).
+            fps = float(eval_fps[dataset_name])
+            # W frames at fps span (W - 1) * native_fps / fps native frames;
+            # beyond the loaded window interpolate_center_window would just
+            # repeat the edge frames.
+            needed = math.ceil((W - 1) * native_fps / fps) + 1 if 0 < fps < math.inf else None
+            if needed is None or needed > W_d_id:
+                raise ValueError(
+                    f"eval_fps[{dataset_name!r}] = {fps}: {W} frames at this fps need "
+                    f"{needed} of the dataset's {native_fps}-fps frames, but the loaded "
+                    f"window has {W_d_id} (RodentDiskDataset min_interp_fps <= {fps})"
+                )
+            target_fps = torch.full((B_id,), fps, device=pose_d_id.device)
+            interp_mode = "linear"
         else:
             # No fps augmentation: resample at native_fps, which reduces to
             # an exact center crop to model_window frames (no interpolation,
@@ -334,26 +370,37 @@ def prepare_batch(
             pose_d_id, native_fps, target_fps, W, mode=interp_mode
         )
 
-        x6d_d_id, root_d_id, offsets_d_id = get_midfwd_rotation(
-            pose=pose_d_id,
-            kinematic_tree=kinematic_tree[dataset_name],
-            skeleton_offsets=skeleton_offsets[dataset_name].to(device),
-        )
-        # root_d_id = torch.clamp(root_d_id, min=-body_scale[dataset_name], max=body_scale[dataset_name])
+        if dataset_name in DATASETS_2D:
+            # Encoder input only (see encode_only): no IK for planar poses.
+            if not encode_only:
+                raise ValueError(
+                    f"{dataset_name} is a 2D dataset: prepare_batch builds only its "
+                    "encoder input (x6d / target_pose are undefined); pass "
+                    "encode_only=True and keep it out of reconstruction losses"
+                )
+            x3d_d_id = get_midfwd_pose(pose_d_id)
+            data["root"][mask] = torch.clamp(x3d_d_id[..., 0, :], min=-1.0, max=1.0)
+        else:
+            x6d_d_id, root_d_id, offsets_d_id = get_midfwd_rotation(
+                pose=pose_d_id,
+                kinematic_tree=kinematic_tree[dataset_name],
+                skeleton_offsets=skeleton_offsets[dataset_name].to(device),
+            )
+            # root_d_id = torch.clamp(root_d_id, min=-body_scale[dataset_name], max=body_scale[dataset_name])
 
-        # print(f"Root 5% and 95% quantile:{torch.quantile(root_d_id.reshape(-1, 3), q=torch.tensor([0.0, 1.0], device=root_d_id.device), dim=0)}")
-        data["x6d"][mask, :, :n_keypts_id] = x6d_d_id.clone()
-        data["root"][mask] = torch.clamp(root_d_id, min=-1.0, max=1.0)  # already normalized to body scale
+            # print(f"Root 5% and 95% quantile:{torch.quantile(root_d_id.reshape(-1, 3), q=torch.tensor([0.0, 1.0], device=root_d_id.device), dim=0)}")
+            data["x6d"][mask, :, :n_keypts_id] = x6d_d_id.clone()
+            data["root"][mask] = torch.clamp(root_d_id, min=-1.0, max=1.0)  # already normalized to body scale
 
-        # Input Pose
-        x3d_d_id = fwd_kin_cont6d_torch(
-            continuous_6d=x6d_d_id.reshape(-1, n_keypts_id, 6),
-            kinematic_tree=kinematic_tree[dataset_name],
-            offset=offsets_d_id.reshape(-1, n_keypts_id, 3),
-            root_pos=root_d_id.reshape(-1, 3),
-            do_root_R=True,
-            eps=1e-8,
-        ).reshape(pose_d_id.shape)
+            # Input Pose
+            x3d_d_id = fwd_kin_cont6d_torch(
+                continuous_6d=x6d_d_id.reshape(-1, n_keypts_id, 6),
+                kinematic_tree=kinematic_tree[dataset_name],
+                offset=offsets_d_id.reshape(-1, n_keypts_id, 3),
+                root_pos=root_d_id.reshape(-1, 3),
+                do_root_R=True,
+                eps=1e-8,
+            ).reshape(pose_d_id.shape)
 
         if _augment_enabled(augment_dict, "rotation"):
             # Viewing axis biased toward +-z (top-down/bottom-up), full
@@ -373,11 +420,16 @@ def prepare_batch(
             )
             x3d_d_id[mask_2d, :, :, 2] = 0
             data["2d_project"][mask] = mask_2d.type(torch.long)[:, None]
+        if need_2d_project and dataset_name in DATASETS_2D:
+            data["2d_project"][mask] = 1
 
         if get_2d:
             data["x2d"][mask, :, :n_keypts_id] = x3d_d_id[..., :2].clone()
         else:
             data["x3d"][mask, :, :n_keypts_id] = x3d_d_id.clone()
+
+        if dataset_name in DATASETS_2D:
+            continue  # no target pose for 2D datasets (encode_only)
 
         # Target Pose
         if default_offsets is not None:
@@ -421,6 +473,18 @@ def prepare_batch(
         #     assert root_d_id.max() <=1.0 and root_d_id.min() >= -1.0, "Root is not normalized to body scale"
 
     return data
+
+
+def get_midfwd_pose(pose):
+    B, W, N_K, D = pose.shape
+    forward = pose[:, W // 2, 1] - pose[:, W // 2, 0]
+    yaw = -torch.atan2(forward[:, 1], forward[:, 0])[..., None]
+    fwd_qtn = torch.zeros((B, 4), dtype=yaw.dtype, device=pose.device)
+    fwd_qtn[:, [-1, 0]] = get_angle2D_torch(yaw / 2)
+    fwd_qtn = fwd_qtn[:, None, None, :].expand(B, W, N_K, 4).contiguous()
+    centered = pose - pose[:, W // 2, 0][:, None, None, :]
+    return qtn.qrot(fwd_qtn, centered.contiguous())
+
 
 def get_midfwd_rotation(pose, kinematic_tree, skeleton_offsets):
     device = pose.device
