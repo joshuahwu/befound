@@ -19,6 +19,9 @@ Writes to <data-path>/mabe22/:
   skeleton.yaml
   {split}_inds_social_2s.npy  EVERY frame of the train / test clips as a window center
                  (val is empty) -- load with edge_pad=True (see prepare_calms21.py).
+  pose_a{i}_filled.h5  with --fill-holes: the same poses with missing keypoints
+                 forward-filled within each clip (befound.data.prepare.fill_holes);
+                 RodentDiskDataset(..., fill_holes=True) reads these instead.
 
     python prepare_mabe22.py --raw-path /path/to/mabe --data-path /path/to/data
 """
@@ -30,7 +33,7 @@ import shutil
 import numpy as np
 import pandas as pd
 
-from befound.data.prepare import save_center_splits, write_pose_h5
+from befound.data.prepare import fill_holes, save_center_splits, write_pose_h5
 
 NAME = "mabe22"
 SKELETON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skeletons", "mabe22.yaml")
@@ -72,6 +75,9 @@ def main():
         "--raw-path", required=True, help="directory with mouse_triplet_{train,test}.npy"
     )
     ap.add_argument("--data-path", required=True, help="output root; writes <data-path>/mabe22/")
+    ap.add_argument(
+        "--fill-holes", action="store_true", help="also write hole-filled pose_a{i}_filled.h5"
+    )
     args = ap.parse_args()
 
     out_dir = os.path.join(args.data_path, NAME)
@@ -105,6 +111,12 @@ def main():
     ids = np.concatenate(ids)
     for agent in range(pose.shape[1]):
         write_pose_h5(os.path.join(out_dir, f"pose_a{agent + 1}.h5"), pose[:, agent], ids)
+        if args.fill_holes:
+            write_pose_h5(
+                os.path.join(out_dir, f"pose_a{agent + 1}_filled.h5"),
+                fill_holes(pose[:, agent], ids),
+                ids,
+            )
     pd.DataFrame(meta).to_csv(os.path.join(out_dir, "meta.csv"), index=False)
     shutil.copy(SKELETON, os.path.join(out_dir, "skeleton.yaml"))
     print(f"[{NAME}] {len(meta)} clips, {len(ids)} frames")

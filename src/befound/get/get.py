@@ -278,6 +278,7 @@ def get_rodent_data_disk(
         scale_body=True,
         edge_pad=data_config.get("edge_pad", False),
         load_neural=data_config.get("load_neural", False),
+        fill_holes=data_config.get("fill_holes", False),
     )  # train_val_test=train_val_test, data_keys=data_keys, use_default_offsets=use_default_offsets)
 
     sampler = dataset.get_sampler(shuffle)

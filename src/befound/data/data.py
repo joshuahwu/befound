@@ -504,6 +504,7 @@ class RodentDiskDataset(Dataset):
         pose_dtype: torch.dtype = torch.float32,
         edge_pad: bool = False,
         load_neural: bool = False,
+        fill_holes: bool = False,
     ):
         """
         Parameters
@@ -559,10 +560,17 @@ class RodentDiskDataset(Dataset):
             starting at the window's center frame, zero-padded to
             self.max_n_units (like pose is padded to max_n_keypts) -- see
             __getitem__.
+        fill_holes : bool
+            For the 2D social benchmarks (SOCIAL_N_AGENTS), read
+            pose_a{i}_filled.h5 -- missing keypoints forward-filled within
+            each clip by the prepare script's --fill-holes -- instead of
+            pose_a{i}.h5, which keeps them at (0, 0). Other datasets are
+            unaffected.
         """
         self.pose_dtype = pose_dtype
         self.edge_pad = edge_pad
         self.load_neural = load_neural
+        self.fill_holes = fill_holes
         self.model_window = model_window
         self.min_interp_fps = min_interp_fps
         self.balanced_sampling = balanced_sampling
@@ -674,8 +682,14 @@ class RodentDiskDataset(Dataset):
                 # a1/a2 above. Every animal is tracked in every frame, so there
                 # is no pose_single.h5.
                 self.dataset_to_h5_keys[name] = []
+                filled = "_filled" if self.fill_holes else ""
                 for agent in range(1, SOCIAL_N_AGENTS[name] + 1):
-                    h5_paths[f"{name}_a{agent}"] = f"{data_path}{name}/pose_a{agent}.h5"
+                    h5_paths[f"{name}_a{agent}"] = f"{data_path}{name}/pose_a{agent}{filled}.h5"
+                    if self.fill_holes and not os.path.exists(h5_paths[f"{name}_a{agent}"]):
+                        raise FileNotFoundError(
+                            f"{h5_paths[f'{name}_a{agent}']}: fill_holes=True needs the "
+                            f"hole-filled poses (scripts/prepare_{name}.py --fill-holes)"
+                        )
                     h5_key_to_dataset_name[f"{name}_a{agent}"] = name
                     self.dataset_to_h5_keys[name].append(f"{name}_a{agent}")
             elif name == "wu_iclr25":

@@ -120,6 +120,41 @@ def to_uint8_counts(counts: np.ndarray, name: str = "") -> np.ndarray:
     return np.minimum(counts, 255).astype(np.uint8)
 
 
+def fill_holes(pose: np.ndarray, ids: np.ndarray) -> np.ndarray:
+    """
+    Forward-fill untracked keypoints within each session.
+
+    A keypoint stored at the origin (x = y = 0, how MABe22 marks a missed
+    detection) takes its value in the previous frame of the same session; a
+    hole at the start of a session takes the first later valid value. A
+    keypoint that is never tracked in a session stays at the origin.
+
+    Parameters
+    ----------
+    pose : np.ndarray
+        (n_frames, n_keypoints, 3).
+    ids : np.ndarray
+        (n_frames,) session id per frame; each session is one contiguous run.
+
+    Returns
+    -------
+    np.ndarray
+        Filled copy of pose, same shape and dtype.
+    """
+    out = pose.copy()
+    valid = (pose[..., 0] != 0) | (pose[..., 1] != 0)  # (n_frames, n_keypoints)
+    bounds = np.flatnonzero(np.diff(ids)) + 1
+    for a, b in zip(np.r_[0, bounds], np.r_[bounds, len(ids)]):
+        v = valid[a:b]
+        frame = np.where(v, np.arange(b - a)[:, None], -1)
+        last = np.maximum.accumulate(frame, axis=0)  # last valid frame <= t, -1 if none yet
+        first = np.argmax(v, axis=0)
+        src = np.where(last < 0, first[None, :], last)
+        filled = np.take_along_axis(pose[a:b], src[..., None], axis=0)
+        out[a:b] = np.where(v.any(axis=0)[None, :, None], filled, pose[a:b])
+    return out
+
+
 def write_pose_h5(path, pose: np.ndarray, ids: np.ndarray):
     """
     Write pose.h5 as RodentDiskDataset reads it (neuroposelib.io.write.pose_h5

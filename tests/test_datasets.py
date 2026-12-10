@@ -23,6 +23,7 @@ from befound.data.prepare import (
     SpikesWriter,
     bin_units,
     block_split,
+    fill_holes,
     save_center_splits,
     write_block_splits,
     write_pose_h5,
@@ -263,6 +264,49 @@ def test_failed_write_keeps_existing_output(tmp_path):
         except FileNotFoundError:
             pass
     assert os.listdir(out_dir) == []
+
+
+def test_fill_holes(tmp_path):
+    ids = np.repeat([0, 1], 5)
+    pose = np.ones((10, 2, 3), np.float32) * np.arange(1, 11)[:, None, None]
+    pose[..., 2] = 0.0
+    pose[0, 0, :2] = 0.0  # leading hole -> first later value (frame 1)
+    pose[2:4, 0, :2] = 0.0  # middle hole -> frame 1's value
+    pose[5:, 1, :2] = 0.0  # keypoint 1 never tracked in session 1 -> stays (0, 0)
+    pose[5, 0, :2] = 0.0  # hole at a session start must not read session 0
+    out = fill_holes(pose, ids)
+    assert out[0, 0, 0] == 2 and (out[2:4, 0, 0] == 2).all()
+    assert (out[5:, 1, :2] == 0).all()
+    assert out[5, 0, 0] == 7
+    assert out[1, 0, 0] == 2 and out[4, 0, 0] == 5 and (out[..., 2] == 0).all()
+    # loader: fill_holes=True reads pose_a{i}_filled.h5 (and needs it)
+    data_path = str(tmp_path) + "/"
+    out_dir, pose, ids = _write_dataset(
+        data_path, "mabe22", n_sessions=1, session_length=600, n_keypts=10, agents=3
+    )
+    save_center_splits(out_dir, {"train": np.arange(600)}, suffix="_social", window_size=None)
+    try:
+        _dataset(data_path, "mabe22", edge_pad=True, fill_holes=True)
+        raise AssertionError("fill_holes=True must require pose_a{i}_filled.h5")
+    except FileNotFoundError as e:
+        assert "fill-holes" in str(e)
+    with h5py.File(os.path.join(out_dir, "pose_a2.h5"), "r+") as f:
+        f["pose"][100:110, 3, :] = 0.0
+    for a in range(1, 4):
+        with h5py.File(os.path.join(out_dir, f"pose_a{a}.h5")) as f:
+            write_pose_h5(
+                os.path.join(out_dir, f"pose_a{a}_filled.h5"), fill_holes(f["pose"][:], ids), ids
+            )
+    raw = _dataset(data_path, "mabe22", edge_pad=True)
+    filled = _dataset(data_path, "mabe22", edge_pad=True, fill_holes=True)
+    row = [
+        i
+        for i, (k, j) in enumerate(filled._entries)
+        if k == "mabe22_a2" and filled.indices[k][j] == 105
+    ][0]
+    assert (raw[row]["pose"][WINDOW // 2, 3, :2] == 0).all()
+    assert (filled[row]["pose"][WINDOW // 2, 3, :2] != 0).all()
+    assert torch.equal(filled[row]["pose"][WINDOW // 2, 3], raw[row]["pose"][WINDOW // 2 - 6, 3])
 
 
 if __name__ == "__main__":

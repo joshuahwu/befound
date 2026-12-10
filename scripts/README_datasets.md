@@ -8,7 +8,7 @@ Shared code: `src/befound/data/prepare.py`.
 | dataset | script | pose | rate stored | splits | spikes |
 |---|---|---|---|---|---|
 | `calms21` | `prepare_calms21.py --raw-zip --data-path` | 2D, `pose_a1/a2.h5` (resident, intruder), 8 kp | 30 Hz | official train / test, every frame a center, val empty | - |
-| `mabe22` | `prepare_mabe22.py --raw-path --data-path` | 2D, `pose_a1/a2/a3.h5`, 10 kp (tail middle / tip dropped) | 30 Hz | train / test (submission) clips, every frame a center, val empty | - |
+| `mabe22` | `prepare_mabe22.py --raw-path --data-path [--fill-holes]` | 2D, `pose_a1/a2/a3.h5`, 10 kp (tail middle / tip dropped); `--fill-holes` adds `pose_a{i}_filled.h5` | 30 Hz | train / test (submission) clips, every frame a center, val empty | - |
 | `masmanidis` | `prepare_masmanidis.py --raw-path --data-path` | 2D bottom view, 7 kp (root = nose / tail midpoint) | 50 Hz (from 80) | 60-s blocks, 3:1:1 | `spikes.h5`, 20 ms |
 | `kisn` | `prepare_kisn.py --raw-path --data-path` | 3D, 7 markers, mm | 50 Hz (from ~120) | 60-s blocks, 3:1:1 | `spikes.h5`, 20 ms, unit areas |
 | `mouse_ephys` | `prepare_spikes.py --data-path [--out-path]` | existing | 100 Hz | existing | `spikes.h5`, `bin_rows` 2 (20 ms) |
@@ -65,6 +65,12 @@ is a window, clip edges repeated) and `RodentDiskDataset(..., ["kisn", "mouse_ep
   51 frames at that fps (`min_interp_fps <= 30`), otherwise `prepare_batch` raises a
   `ValueError`. `eval_fps={"mabe22": 15}` with `min_interp_fps=15` gives the 15-Hz MABe22
   windows; near clip edges they repeat the clip's first / last 30-Hz frame.
+- **Hole filling (MABe22).** Missed detections are stored at (0, 0). `prepare_mabe22.py
+  --fill-holes` also writes `pose_a{i}_filled.h5`, where each missing keypoint is
+  forward-filled within its clip (a hole at the clip start takes the first later value; a
+  keypoint never tracked in a clip stays at the origin). `RodentDiskDataset(...,
+  fill_holes=True)` reads those files instead; ids and splits are shared, so
+  `eval_fps={"mabe22": 15}` and `fill_holes` combine freely.
 - **2D datasets are encode-only.** For `DATASETS_2D` (calms21, mabe22, masmanidis)
   `prepare_batch` must be called with `encode_only=True`: it builds `x3d` / `x2d` and
   `root` directly, without inverse kinematics (degenerate for planar poses, NaN for
