@@ -1,0 +1,79 @@
+# CalMS21 task 1 (Sun et al. 2021), written by scripts/prepare_calms21.py.
+# Official raw keypoint order (arXiv 2104.02710v4, App. C): nose, left ear, right ear,
+# neck, left hip, right hip, tail base -- pixels, 1024 x 570 top-view video, 30 fps.
+# Row 0 is NOT in the raw data: center_back = (neck + left_hip + right_hip) / 3, so the
+# root/forward convention matches the 3D datasets (0 = mid-back root, 1 = point in front).
+# Coordinates are the raw image pixels (x right, y down), z = 0. Seen from the mouse
+# facing +x, labelled-left points then lie at +y (ears 97%, hips 99% of frames), the
+# same side as left in the 3D datasets.
+
+LABELS:
+  - "center_back" # 0  synthetic root (neck + left_hip + right_hip) / 3
+  - "neck"        # 1  raw 3
+  - "nose"        # 2  raw 0
+  - "left_ear"    # 3  raw 1
+  - "right_ear"   # 4  raw 2
+  - "left_hip"    # 5  raw 4
+  - "right_hip"   # 6  raw 5
+  - "tail_base"   # 7  raw 6
+
+# 0 head, 1 spine/tail, 2 L fore, 3 R fore, 4 L hind, 5 R hind
+PE_INDICES:
+  - 1   # center_back
+  - 1   # neck
+  - 0   # nose
+  - 0   # left_ear
+  - 0   # right_ear
+  - 4   # left_hip
+  - 5   # right_hip
+  - 1   # tail_base
+
+KEYPT_COLORS:
+  - [0.4348, 1.0000, 0, 0.5000] # 0 - center_back
+  - [0.4348, 1.0000, 0, 0.5000] # 1 - neck
+  - [1.0000, 0.5217, 0, 0.5000] # 2 - nose
+  - [1.0000, 0.5217, 0, 0.5000] # 3 - left_ear
+  - [1.0000, 0.5217, 0, 0.5000] # 4 - right_ear
+  - [1.0000, 0, 0.5217, 0.5000] # 5 - left_hip
+  - [0.4348, 0, 1.0000, 0.5000] # 6 - right_hip
+  - [0.1739, 1.0000, 0, 0.5000] # 7 - tail_base
+
+# without the root instead: hips joined to neck, i.e. [1, 5], [1, 6] in place of [0, 1], [0, 5], [0, 6].
+SEGMENTS:
+  - [0, 1]  # center_back neck
+  - [1, 3]  # neck left_ear
+  - [1, 4]  # neck right_ear
+  - [3, 2]  # left_ear nose
+  - [4, 2]  # right_ear nose
+  - [0, 5]  # center_back left_hip
+  - [0, 6]  # center_back right_hip
+  - [5, 7]  # left_hip tail_base
+  - [6, 7]  # right_hip tail_base
+
+COLORS:
+  - [0.4348, 1.0000, 0, 0.5000]
+  - [1.0000, 0.5217, 0, 0.5000]
+  - [1.0000, 0.5217, 0, 0.5000]
+  - [1.0000, 0.5217, 0, 0.5000]
+  - [1.0000, 0.5217, 0, 0.5000]
+  - [1.0000, 0, 0.5217, 0.5000]
+  - [0.4348, 0, 1.0000, 0.5000]
+  - [1.0000, 0, 0.5217, 0.5000]
+  - [0.4348, 0, 1.0000, 0.5000]
+
+KINEMATIC_TREE:
+  - [0, 1, 3, 4, 2]   # head as one chain (Josh 2026-11-10): center_back, neck, left_ear, right_ear, nose
+  - [0, 5]      # center_back, left_hip
+  - [0, 6]      # center_back, right_hip
+  - [0, 7]      # center_back, tail_base
+
+# +x forward, +y left, z up
+OFFSET:
+  - [0, 0, 0]   # center_back
+  - [1, 0, 0]   # neck
+  - [1, 0, 0]   # nose
+  - [1, 0, 0]   # left_ear
+  - [1, 0, 0]   # right_ear
+  - [0, 1, 0]   # left_hip
+  - [0, -1, 0]  # right_hip
+  - [-1, 0, 0]  # tail_base

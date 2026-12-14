@@ -1,3 +1,6 @@
+import json
+import os
+
 from neuroposelib import read
 import numpy as np
 import befound.data.quaternion as qtn
@@ -11,6 +14,7 @@ from typing import List
 import torch
 import h5py
 from befound.data.constants import OFFSETS_3D, BODY_SCALE, get_window_size, SEQUENCE_SCALE #OFFSETS_3D_SUM
+from befound.data.constants import SOCIAL_N_AGENTS
 
 
 def inv_kin_torch(
@@ -470,6 +474,17 @@ class RodentDiskDataset(Dataset):
             dataset_names=['wu_iclr25', 'sdannce'],
             train_val_test='train',
         )
+
+        # Pose + spike counts (spikes.h5 next to pose.h5, see
+        # scripts/prepare_spikes.py): each sample also carries the spike
+        # counts of every unit recorded in its session at the window's
+        # center frame
+        dataset = RodentDiskDataset(
+            data_path='/path/to/data/',
+            dataset_names=['mouse_ephys'],
+            train_val_test='train',
+            load_neural=True,
+        )
     """
 
     def __init__(
@@ -487,6 +502,9 @@ class RodentDiskDataset(Dataset):
         use_filtered_inds: bool = False,
         scale_body: bool = False,
         pose_dtype: torch.dtype = torch.float32,
+        edge_pad: bool = False,
+        load_neural: bool = False,
+        fill_holes: bool = False,
     ):
         """
         Parameters
@@ -523,8 +541,36 @@ class RodentDiskDataset(Dataset):
             DataLoader's own shuffle argument controls order and every window
             is seen exactly once per epoch, in proportion to each dataset's
             actual size.
+        edge_pad : bool
+            Clip each window's frame indices to the session (contiguous run of
+            equal "ids") its center frame belongs to, i.e. repeat the
+            session's first/last frame instead of reading across a session
+            boundary. Needed for split files that list *every* frame as a
+            center -- the 2D benchmarks (calms21, mabe22) embed each frame of
+            each clip, including the first/last model_window // 2 frames.
+            For split files built by generate_train_val_test_splits.py
+            (windows always inside their session) this changes nothing.
+        load_neural : bool
+            Also return spike counts. Each h5_key's pose file must have a
+            matching spikes file next to it (pose.h5 -> spikes.h5,
+            pose_base.h5 -> spikes_base.h5, ...; written by
+            scripts/prepare_spikes.py, prepare_kisn.py, prepare_masmanidis.py).
+            Per sample: the counts of every unit recorded in the sample's
+            session, summed over the spikes file's "bin_rows" pose frames
+            starting at the window's center frame, zero-padded to
+            self.max_n_units (like pose is padded to max_n_keypts) -- see
+            __getitem__.
+        fill_holes : bool
+            For the 2D social benchmarks (SOCIAL_N_AGENTS), read
+            pose_a{i}_filled.h5 -- missing keypoints forward-filled within
+            each clip by the prepare script's --fill-holes -- instead of
+            pose_a{i}.h5, which keeps them at (0, 0). Other datasets are
+            unaffected.
         """
         self.pose_dtype = pose_dtype
+        self.edge_pad = edge_pad
+        self.load_neural = load_neural
+        self.fill_holes = fill_holes
         self.model_window = model_window
         self.min_interp_fps = min_interp_fps
         self.balanced_sampling = balanced_sampling
@@ -583,6 +629,9 @@ class RodentDiskDataset(Dataset):
             data_path, train_val_test, stride, model_window, min_interp_fps
         )
 
+        if load_neural:
+            self._init_spike_files()
+
     def _init_pose_files(
         self, data_path, dataset_names, use_pe_indices, use_default_seg_len
     ):
@@ -626,6 +675,23 @@ class RodentDiskDataset(Dataset):
                     name + "_single",
                 ]
 
+            elif name in SOCIAL_N_AGENTS:
+                # 2D social benchmarks (calms21: resident + intruder,
+                # mabe22: 3 mice) -- one pose_a{i}.h5 per animal, all sharing
+                # one dataset_id and one "_social" split, as pairr24m/sdannce's
+                # a1/a2 above. Every animal is tracked in every frame, so there
+                # is no pose_single.h5.
+                self.dataset_to_h5_keys[name] = []
+                filled = "_filled" if self.fill_holes else ""
+                for agent in range(1, SOCIAL_N_AGENTS[name] + 1):
+                    h5_paths[f"{name}_a{agent}"] = f"{data_path}{name}/pose_a{agent}{filled}.h5"
+                    if self.fill_holes and not os.path.exists(h5_paths[f"{name}_a{agent}"]):
+                        raise FileNotFoundError(
+                            f"{h5_paths[f'{name}_a{agent}']}: fill_holes=True needs the "
+                            f"hole-filled poses (scripts/prepare_{name}.py --fill-holes)"
+                        )
+                    h5_key_to_dataset_name[f"{name}_a{agent}"] = name
+                    self.dataset_to_h5_keys[name].append(f"{name}_a{agent}")
             elif name == "wu_iclr25":
                 h5_paths[name] = data_path + name + "/parkinsons/pose.h5"
                 h5_key_to_dataset_name[name] = name
@@ -717,6 +783,11 @@ class RodentDiskDataset(Dataset):
                     self.indices[h5_key] = np.load(
                         f"{data_path}{base_name}/{train_val_test}_inds_single_2s{filtered_append}.npy"
                     ).astype(np.int32)[:: stride]
+            elif base_name in SOCIAL_N_AGENTS:
+                # all of calms21's/mabe22's pose_a{i}.h5 share one split
+                self.indices[h5_key] = np.load(
+                    f"{data_path}{base_name}/{train_val_test}_inds_social_2s{filtered_append}.npy"
+                ).astype(np.int32)[:: stride]
             elif base_name == "wu_iclr25":
                 self.indices[h5_key] = np.load(
                     f"{data_path}{base_name}/parkinsons/{train_val_test}/inds_2s{filtered_append}.npy"
@@ -742,10 +813,24 @@ class RodentDiskDataset(Dataset):
                 self.window_size[base_name] = get_window_size(
                     base_name, model_window, min_interp_fps
                 )
+                self._check_split_info(data_path, base_name)
 
             print(
                 f"Loading {train_val_test} indices for {h5_key}: {len(self.indices[h5_key])} windows"
             )
+
+        if self.edge_pad:
+            # Per h5_key, the [start, end) rows of each session (contiguous
+            # run of equal ids -- the same assumption
+            # train_val_test_split makes), for __getitem__'s clipping.
+            self.session_bounds = {}
+            for h5_key in self.h5_paths.keys():
+                ids = np.asarray(self.h5_ids[h5_key])
+                change = np.flatnonzero(np.diff(ids) != 0) + 1
+                self.session_bounds[h5_key] = (
+                    np.concatenate([[0], change]),
+                    np.concatenate([change, [len(ids)]]),
+                )
 
         self.max_window_size = max(self.window_size.values())
         # dataset_idx -> window_size, matching the enumeration order used for dataset_id
@@ -763,6 +848,104 @@ class RodentDiskDataset(Dataset):
             n_windows = len(self.indices[h5_key])
             self._entries.extend((h5_key, i) for i in range(n_windows))
             self._entry_dataset_idx.extend([dataset_idx] * n_windows)
+
+    def _check_split_info(self, data_path, base_name):
+        """Fail early if this loader's window is larger than the one the
+        dataset's center-only split files were built for (split_info.json,
+        written by scripts/prepare_*.py; datasets without it are not
+        checked): such windows can leave the session or touch frames the
+        split excluded as non-finite."""
+        path = f"{data_path}{base_name}/split_info.json"
+        if not os.path.exists(path):
+            return
+        with open(path) as f:
+            info = json.load(f)
+        if info.get("edge_pad_required") and not self.edge_pad:
+            raise ValueError(
+                f"{base_name}'s split files use every frame as a window center; "
+                "load it with edge_pad=True"
+            )
+        window_size = info.get("window_size")
+        if window_size is not None and self.window_size[base_name] > window_size:
+            raise ValueError(
+                f"{base_name}: this loader needs {self.window_size[base_name]}-frame "
+                f"windows (model_window / min_interp_fps), but its split files only "
+                f"guarantee {window_size}-frame windows ({path}: {info}); regenerate "
+                "the splits for this window or use a larger min_interp_fps"
+            )
+
+    def _init_spike_files(self):
+        """Open each h5_key's spikes file (the pose file's name with "pose"
+        replaced by "spikes", e.g. pose_base.h5 -> spikes_base.h5) and index
+        its sessions -- populates spike_file_handles/spike_sessions/bin_rows/
+        max_n_units. Depends on self.h5_paths, so must run after
+        _init_pose_files.
+
+        Spikes file layout (scripts/prepare_spikes.py):
+            attrs "bin_rows"          pose frames summed per neural sample
+            "<session id>/counts"     (n_frames_in_session, n_units) uint8,
+                                      row i = spikes during pose frame
+                                      row_start + i
+            "<session id>" attrs      "row_start" (row of the session's
+                                      first frame in the pose file)
+            "<session id>/unit_ids", "<session id>/unit_area"
+        Sessions without a group (no units recorded) return n_units = 0.
+        """
+        self.spike_file_handles = {}
+        self.spike_sessions = {}  # h5_key -> {session id: (counts, row_start)}
+        self.bin_rows = {}  # h5_key -> pose frames per neural sample
+        self.max_n_units = 0
+        for h5_key, path in self.h5_paths.items():
+            directory, filename = path.rsplit("/", 1)
+            spike_path = f"{directory}/{filename.replace('pose', 'spikes', 1)}"
+            try:
+                spike_file = h5py.File(spike_path, "r")
+            except Exception as e:
+                for h5f in self.spike_file_handles.values():
+                    h5f.close()
+                raise RuntimeError(f"Failed to open spikes file {spike_path}: {e}")
+            self.spike_file_handles[h5_key] = spike_file
+            self.bin_rows[h5_key] = int(spike_file.attrs["bin_rows"])
+            self.spike_sessions[h5_key] = {
+                int(session): (
+                    spike_file[session]["counts"],
+                    int(spike_file[session].attrs["row_start"]),
+                )
+                for session in spike_file.keys()
+            }
+            for counts, _ in self.spike_sessions[h5_key].values():
+                self.max_n_units = max(self.max_n_units, counts.shape[1])
+            print(
+                f"Loading spikes for {h5_key}: {len(self.spike_sessions[h5_key])} sessions"
+            )
+
+    def get_unit_info(self, h5_key: str, session_id: int) -> Dict[str, np.ndarray]:
+        """
+        Per-unit metadata of one session's spike count columns. Requires
+        load_neural=True.
+
+        Parameters
+        ----------
+        h5_key : str
+            Pose file key (self.h5_paths), e.g. "kisn" or "virtual_rodent_base".
+        session_id : int
+            Session id (the sample's "ids").
+
+        Returns
+        -------
+        Dict[str, np.ndarray]
+            unit_ids, unit_area and whatever else the prepare script stored,
+            each with one entry per column of the samples' "spikes" (strings
+            decoded). Empty if the session has no units.
+        """
+        if str(session_id) not in self.spike_file_handles[h5_key]:
+            return {}
+        group = self.spike_file_handles[h5_key][str(session_id)]
+        return {
+            key: (group[key][:].astype(str) if group[key].dtype.kind == "S" else group[key][:])
+            for key in group.keys()
+            if key != "counts"
+        }
 
     def __len__(self) -> int:
         """Return number of windows across all datasets/files"""
@@ -843,6 +1026,11 @@ class RodentDiskDataset(Dataset):
             ids : torch.Tensor, scalar, int16 (matches on-disk H5 "ids" dtype)
             dataset_id : torch.Tensor, scalar, int8 (small enumeration of datasets)
             dataset_name : str
+            spikes : torch.Tensor, shape (max_n_units,), int16 -- only if
+                load_neural; counts of the session's units over
+                bin_rows[h5_key] pose frames starting at the center frame,
+                zero-padded past n_units
+            n_units : torch.Tensor, scalar, int16 -- only if load_neural
         """
         h5_key, local_window_idx = self._entries[idx]
         if len(self.dataset_names) != 1:
@@ -858,10 +1046,23 @@ class RodentDiskDataset(Dataset):
         raw = self.indices[h5_key][local_window_idx]
         window_inds = self._full_window_indices(raw, base_name)
 
-        pose = self.h5_datasets[h5_key][window_inds]
+        center = int(window_inds[len(window_inds) // 2])
+        if self.edge_pad:
+            # Repeat the session's first/last frame rather than reading
+            # across its boundary. h5py fancy indexing needs strictly
+            # increasing indices, so read the covered rows once and repeat
+            # them in memory.
+            starts, ends = self.session_bounds[h5_key]
+            session = np.searchsorted(starts, center, side="right") - 1
+            window_inds = np.clip(window_inds, starts[session], ends[session] - 1)
+            pose = self.h5_datasets[h5_key][window_inds[0] : window_inds[-1] + 1][
+                window_inds - window_inds[0]
+            ]
+        else:
+            pose = self.h5_datasets[h5_key][window_inds]
         # Center frame of this sample's own window, not a fixed global window
         # size -- window length now varies per dataset.
-        ids = self.h5_ids[h5_key][window_inds[len(window_inds) // 2]]
+        ids = self.h5_ids[h5_key][center]
 
         pose = torch.from_numpy(pose).to(self.pose_dtype)
         if self.body_scale is not None:
@@ -893,11 +1094,28 @@ class RodentDiskDataset(Dataset):
             data["pe_indices"] = pe_indices
         if len(self.dataset_names) != 1:
             data["dataset_id"] = torch.tensor(dataset_idx, dtype=torch.int8)
+        if self.load_neural:
+            # Units differ per session, so (like keypoints across datasets)
+            # counts are zero-padded to max_n_units; n_units says how many
+            # leading entries are real.
+            spikes = torch.zeros(self.max_n_units, dtype=torch.int16)
+            n_units = 0
+            session = self.spike_sessions[h5_key].get(int(ids))
+            if session is not None:
+                counts, row_start = session
+                local = center - row_start
+                counts = counts[local : local + self.bin_rows[h5_key]].sum(0)
+                n_units = counts.shape[0]
+                spikes[:n_units] = torch.from_numpy(counts.astype(np.int16))
+            data["spikes"] = spikes
+            data["n_units"] = torch.tensor(n_units, dtype=torch.int16)
         return data
 
     def __del__(self):
         """Clean up by closing all H5 files"""
-        for h5_file in self.h5_file_handles.values():
+        for h5_file in list(self.h5_file_handles.values()) + list(
+            getattr(self, "spike_file_handles", {}).values()
+        ):
             try:
                 h5_file.close()
             except:
