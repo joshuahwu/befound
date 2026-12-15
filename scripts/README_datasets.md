@@ -70,7 +70,8 @@ is a window, clip edges repeated) and `RodentDiskDataset(..., ["kisn", "mouse_ep
   forward-filled within its clip (a hole at the clip start takes the first later value; a
   keypoint never tracked in a clip stays at the origin). `RodentDiskDataset(...,
   fill_holes=True)` reads those files instead; ids and splits are shared, so
-  `eval_fps={"mabe22": 15}` and `fill_holes` combine freely.
+  `eval_fps={"mabe22": 15}` and `fill_holes` combine freely. The flag only applies to
+  `DATASETS_WITH_HOLES` (mabe22); calms21 has no missed detections and ignores it.
 - **2D datasets are encode-only.** For `DATASETS_2D` (calms21, mabe22, masmanidis)
   `prepare_batch` must be called with `encode_only=True`: it builds `x3d` / `x2d` and
   `root` directly, without inverse kinematics (degenerate for planar poses, NaN for

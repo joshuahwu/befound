@@ -307,6 +307,13 @@ def test_fill_holes(tmp_path):
     assert (raw[row]["pose"][WINDOW // 2, 3, :2] == 0).all()
     assert (filled[row]["pose"][WINDOW // 2, 3, :2] != 0).all()
     assert torch.equal(filled[row]["pose"][WINDOW // 2, 3], raw[row]["pose"][WINDOW // 2 - 6, 3])
+    # datasets without holes (calms21) ignore the flag: no _filled file needed
+    out_dir, _, _ = _write_dataset(
+        data_path, "calms21", n_sessions=1, session_length=600, n_keypts=8, agents=2
+    )
+    save_center_splits(out_dir, {"train": np.arange(600)}, suffix="_social", window_size=None)
+    ds = _dataset(data_path, "calms21", edge_pad=True, fill_holes=True)
+    assert all(not p.endswith("_filled.h5") for p in ds.h5_paths.values())
 
 
 if __name__ == "__main__":

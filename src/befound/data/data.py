@@ -14,7 +14,7 @@ from typing import List
 import torch
 import h5py
 from befound.data.constants import OFFSETS_3D, BODY_SCALE, get_window_size, SEQUENCE_SCALE #OFFSETS_3D_SUM
-from befound.data.constants import SOCIAL_N_AGENTS
+from befound.data.constants import DATASETS_WITH_HOLES, SOCIAL_N_AGENTS
 
 
 def inv_kin_torch(
@@ -561,10 +561,10 @@ class RodentDiskDataset(Dataset):
             self.max_n_units (like pose is padded to max_n_keypts) -- see
             __getitem__.
         fill_holes : bool
-            For the 2D social benchmarks (SOCIAL_N_AGENTS), read
-            pose_a{i}_filled.h5 -- missing keypoints forward-filled within
-            each clip by the prepare script's --fill-holes -- instead of
-            pose_a{i}.h5, which keeps them at (0, 0). Other datasets are
+            For DATASETS_WITH_HOLES (mabe22), read pose_a{i}_filled.h5 --
+            missing keypoints forward-filled within each clip by the prepare
+            script's --fill-holes -- instead of pose_a{i}.h5, which keeps
+            them at (0, 0). Datasets without holes (calms21 ...) are
             unaffected.
         """
         self.pose_dtype = pose_dtype
@@ -682,10 +682,10 @@ class RodentDiskDataset(Dataset):
                 # a1/a2 above. Every animal is tracked in every frame, so there
                 # is no pose_single.h5.
                 self.dataset_to_h5_keys[name] = []
-                filled = "_filled" if self.fill_holes else ""
+                filled = "_filled" if self.fill_holes and name in DATASETS_WITH_HOLES else ""
                 for agent in range(1, SOCIAL_N_AGENTS[name] + 1):
                     h5_paths[f"{name}_a{agent}"] = f"{data_path}{name}/pose_a{agent}{filled}.h5"
-                    if self.fill_holes and not os.path.exists(h5_paths[f"{name}_a{agent}"]):
+                    if filled and not os.path.exists(h5_paths[f"{name}_a{agent}"]):
                         raise FileNotFoundError(
                             f"{h5_paths[f'{name}_a{agent}']}: fill_holes=True needs the "
                             f"hole-filled poses (scripts/prepare_{name}.py --fill-holes)"

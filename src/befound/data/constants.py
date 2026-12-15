@@ -292,6 +292,10 @@ SOCIAL_N_AGENTS = {
     "mabe22": 3,
 }
 
+# Missed detections stored at (0, 0); prepare_<name>.py --fill-holes also writes
+# pose_a{i}_filled.h5, which RodentDiskDataset(fill_holes=True) reads instead
+DATASETS_WITH_HOLES = ["mabe22"]
+
 
 SEQUENCE_SCALE = 3
 
